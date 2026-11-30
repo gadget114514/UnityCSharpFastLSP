@@ -42,6 +42,8 @@ OPTIONS:
   --settings <json>    MCP mode: settings sent with workspace/didChangeConfiguration at startup
                        (effective with --proxy only). Use @<file> to read the JSON from a file.
   --timeout <sec>      MCP mode: timeout for each LSP request in seconds (default: 120).
+  --mcp-tool-mode <m>  MCP mode: full (default, 40 tools) or grouped (3 tools: lsp_read,
+                       lsp_edit, lsp_command; fewer initialization tokens).
   --clear-capabilities-cache [kind]
                        Delete the cached upstream capabilities (all kinds, or only auto / unitycsharp /
                        csharp-ls / omnisharp) and exit. See UPSTREAM CAPABILITIES CACHE below.
@@ -95,12 +97,14 @@ MCP CLIENT INTEGRATION (Claude Code, OpenCode, etc.):
       ""mcpServers"": {
         ""unity-csharp-fast-lsp"": {
           ""command"": ""<path/to/UnityCSharpFastLSP.Server.exe>"",
-          ""args"": [""--mcp"", ""--workspace"", ""<path>""]
-        }
-      }
-    }
+       ""args"": [""--mcp"", ""--workspace"", ""<path>""]
+         }
+       }
+     }
+   To cut initialization tokens, add ""--mcp-tool-mode"", ""grouped"" to args: 3 tools
+   (lsp_read / lsp_edit / lsp_command) replace the 40 one-per-method tools.
 
-LLM / AI AGENT GUIDE (MCP):
+ LLM / AI AGENT GUIDE (MCP):
   Choosing the mode:
     - Read-only navigation (definition, references, symbols, hover, completion):
       use --mcp (standalone, fast, no upstream needed).
@@ -251,9 +255,16 @@ $$"""
         bool timeoutOk = TryGetOptionValue(args, "--timeout", out string? timeoutArg);
         bool upstreamOk = TryGetOptionValue(args, "--upstream", out string? upstreamArg);
         bool kindOk = TryParseUpstreamKind(args, out UpstreamKind upstreamKind);
-        if (!workspaceOk || !settingsOk || !timeoutOk || !upstreamOk || !kindOk)
+        bool toolModeOk = TryGetOptionValue(args, "--mcp-tool-mode", out string? toolModeArg);
+        if (!workspaceOk || !settingsOk || !timeoutOk || !upstreamOk || !kindOk || !toolModeOk)
         {
             return 1;
+        }
+
+        McpToolMode toolMode = McpToolMode.Full;
+        if (toolModeArg != null)
+        {
+            if (!TryParseToolMode(toolModeArg, out toolMode)) return 1;
         }
 
         string root = workspaceArg != null
@@ -291,7 +302,7 @@ $$"""
 
         try
         {
-            var options = new McpServerOptions(root, proxy, upstreamArg, settings, timeout, upstreamKind);
+            var options = new McpServerOptions(root, proxy, upstreamArg, settings, timeout, upstreamKind, ToolMode: toolMode);
             using var server = new McpServer(options, Console.OpenStandardInput(), Console.OpenStandardOutput());
             return server.RunAsync().GetAwaiter().GetResult();
         }
@@ -308,10 +319,14 @@ $$"""
         bool workspaceOk = TryGetOptionValue(args, "--workspace", out string? workspaceArg);
         bool upstreamOk = TryGetOptionValue(args, "--upstream", out string? upstreamArg);
         bool kindOk = TryParseUpstreamKind(args, out UpstreamKind upstreamKind);
-        if (!workspaceOk || !upstreamOk || !kindOk)
+        bool toolModeOk = TryGetOptionValue(args, "--mcp-tool-mode", out string? toolModeArg);
+        if (!workspaceOk || !upstreamOk || !kindOk || !toolModeOk)
         {
             return 1;
         }
+
+        McpToolMode toolMode = McpToolMode.Full;
+        if (toolModeArg != null && !TryParseToolMode(toolModeArg, out toolMode)) return 1;
 
         string exePath = (Environment.ProcessPath ?? "UnityCSharpFastLSP.Server.exe").Replace('\\', '/');
 
@@ -334,6 +349,11 @@ $$"""
         {
             mcpArgs.Add("--workspace");
             mcpArgs.Add(workspaceArg.Replace('\\', '/'));
+        }
+        if (toolMode == McpToolMode.Grouped)
+        {
+            mcpArgs.Add("--mcp-tool-mode");
+            mcpArgs.Add("grouped");
         }
 
         var config = new JsonObject
@@ -416,6 +436,24 @@ $$"""
         {
             Console.Error.WriteLine($"UnityCSharpFastLSP.Server: {ex.Message}");
             return false;
+        }
+    }
+
+    /// <summary>--mcp-tool-mode を解析する。full（既定）または grouped。</summary>
+    private static bool TryParseToolMode(string value, out McpToolMode mode)
+    {
+        switch (value)
+        {
+            case "full":
+                mode = McpToolMode.Full;
+                return true;
+            case "grouped":
+                mode = McpToolMode.Grouped;
+                return true;
+            default:
+                Console.Error.WriteLine($"UnityCSharpFastLSP.Server: invalid --mcp-tool-mode '{value}' (full or grouped expected).");
+                mode = McpToolMode.Full;
+                return false;
         }
     }
 

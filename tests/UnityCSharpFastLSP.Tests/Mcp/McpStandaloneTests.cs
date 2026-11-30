@@ -308,6 +308,18 @@ public class McpStandaloneTests
     }
 
     [Fact]
+    public async Task GroupedToolName_IsRejectedInFullMode()
+    {
+        using var ws = TempUnityWorkspace.CreateSample();
+        await using var mcp = McpTestSession.Standalone(ws.Root);
+
+        JsonNode response = await mcp.CallToolAsync("lsp_read", new JsonObject());
+
+        Assert.NotNull(response["error"]);
+        Assert.Equal(-32602, response["error"]!["code"]!.GetValue<int>());
+    }
+
+    [Fact]
     public async Task ChangeConfigurationAndReset_ReturnNullAndNonError()
     {
         using var ws = TempUnityWorkspace.CreateSample();

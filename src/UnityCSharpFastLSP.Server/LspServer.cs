@@ -276,7 +276,7 @@ public sealed class LspServer
                 Experimental: new ServerExperimentalCapabilities(
                     new UnityLspCapabilities([GuidDefinitionMethod, GuidReferencesMethod]))
             ),
-            ServerInfo: new ServerInfo("UnityCSharpFastLSP", "0.3.1")
+            ServerInfo: new ServerInfo("UnityCSharpFastLSP", "0.3.3")
         );
 
         _writer.WriteResponse(id, result, LspJsonSerializerContext.Default.InitializeResult);

@@ -16,9 +16,25 @@ public enum McpToolKind
 
     /// <summary>ブリッジ独自: publishDiagnostics のキャッシュを返す。</summary>
     DiagnosticsCached,
+
+    /// <summary>グループモード: method + params で別ツールへ委譲する。</summary>
+    Grouped,
 }
 
-/// <summary>MCP に公開する 1 ツール。LspMethod は Reset / DiagnosticsCached では null。</summary>
+/// <summary>公開ツールをまとめた 3 グループ（--mcp-tool-mode grouped）。</summary>
+public enum McpToolGroup
+{
+    /// <summary>読み取り系（readOnlyHint 付き）。</summary>
+    Read,
+
+    /// <summary>編集提案系（WorkspaceEdit / TextEdit[] を返すだけ）。</summary>
+    Edit,
+
+    /// <summary>コマンド・通知・リセット。</summary>
+    Command,
+}
+
+/// <summary>MCP に公開する 1 ツール。LspMethod は Reset / DiagnosticsCached / グループツールでは null。</summary>
 public sealed record McpTool(
     string Name,
     string? LspMethod,
@@ -49,15 +65,73 @@ public static class McpToolTable
     ];
 
     private static readonly IReadOnlyList<McpTool> Tools = BuildTools();
+    private static readonly IReadOnlyList<McpTool> GroupedTools = BuildGroupedTools();
 
     private static readonly IReadOnlyDictionary<string, McpTool> ByName =
-        Tools.ToDictionary(t => t.Name, StringComparer.Ordinal);
+        Tools.Concat(GroupedTools).ToDictionary(t => t.Name, StringComparer.Ordinal);
 
     /// <summary>公開ツールの全件（仕様順）。</summary>
     public static IReadOnlyList<McpTool> All => Tools;
 
     /// <summary>名前でツールを探す。見つからなければ null。</summary>
     public static McpTool? Find(string name) => ByName.TryGetValue(name, out var tool) ? tool : null;
+
+    /// <summary>グループモードで公開する 3 ツールの名前。</summary>
+    public const string GroupReadName = "lsp_read";
+    public const string GroupEditName = "lsp_edit";
+    public const string GroupCommandName = "lsp_command";
+
+    /// <summary>グループモードで tools/list に出す 3 ツール。</summary>
+    public static IReadOnlyList<McpTool> GroupedAll => GroupedTools;
+
+    /// <summary>ツールの所属グループ。グループツール自身は名前から判定する。</summary>
+    public static McpToolGroup GroupOf(McpTool tool)
+    {
+        if (tool.Kind == McpToolKind.Grouped)
+        {
+            return tool.Name switch
+            {
+                GroupReadName => McpToolGroup.Read,
+                GroupEditName => McpToolGroup.Edit,
+                GroupCommandName => McpToolGroup.Command,
+                _ => throw new ArgumentOutOfRangeException(nameof(tool), tool.Name, "Unknown grouped tool."),
+            };
+        }
+        if (tool.Kind is McpToolKind.LspNotification or McpToolKind.Reset) return McpToolGroup.Command;
+        if (tool.LspMethod == "workspace/executeCommand") return McpToolGroup.Command;
+        return tool.ReadOnly ? McpToolGroup.Read : McpToolGroup.Edit;
+    }
+
+    private static string[] GroupMethodNames(McpToolGroup group) =>
+        Tools.Where(t => GroupOf(t) == group).Select(t => t.Name).ToArray();
+
+    private static List<McpTool> BuildGroupedTools() =>
+    [
+        Grouped(GroupReadName, McpToolGroup.Read,
+            "Read-only Unity C# LSP operations. Set method to one of the enum values and params to that method's LSP params object. " +
+            "Positions are 0-based (line, UTF-16 character); textDocument.uri accepts a file:/// URI, an absolute path, or a workspace-relative path. " +
+            "To find which scenes/prefabs/assets use a script or asset, call method unity_guid_references with params {\"asset\":\"Assets/Scripts/Player.cs\"}; " +
+            "to resolve a 'guid: ...' in YAML, call unity_guid_definition with {\"guid\":\"<32 hex>\"} or {\"asset\":\"...\"}. " +
+            "lsp_diagnostics_cached takes an optional {\"uri\":\"...\"} and returns cached publishDiagnostics.", readOnly: true),
+        Grouped(GroupEditName, McpToolGroup.Edit,
+            "Edit-suggestion LSP operations. Set method to one of the enum values and params to that method's LSP params object. " +
+            "These return WorkspaceEdit / TextEdit[] only and do NOT modify files. Apply the edits with your own file-edit tool, " +
+            "then call lsp_command with method lsp_reset.", readOnly: false),
+        Grouped(GroupCommandName, McpToolGroup.Command,
+            "Commands and notifications. Set method to one of the enum values and params to that method's params object. " +
+            "workspace_executeCommand takes {\"command\":\"unitycsharp.reloadWorkspace\", \"arguments\":[]}; commands: reloadWorkspace, " +
+            "showWorkspaceInfo, getSceneOrPrefabHierarchy, findSymbolUsagesInAssets, findGuidReferences, listReferencedGuids, assetServerStatus. " +
+            "lsp_reset takes {} (closes all documents and, with --proxy, reloads the workspace). " +
+            "workspace_didChangeConfiguration takes {\"settings\":{}} and needs --proxy.", readOnly: false),
+    ];
+
+    private static McpTool Grouped(string name, McpToolGroup group, string description, bool readOnly) =>
+        new(name, null, McpToolKind.Grouped, readOnly, description, GroupedSchema(group));
+
+    private static JsonObject GroupedSchema(McpToolGroup group) =>
+        Obj(
+            F("method", Enum("LSP method to call; must be one of this tool's enum values.", GroupMethodNames(group)), true),
+            F("params", ObjectNode("The params object for the selected method."), true));
 
     /// <summary>tools/list の 1 要素。呼び出し側が改変しても表が壊れないよう毎回複製する。</summary>
     public static JsonObject ToListEntry(McpTool tool)

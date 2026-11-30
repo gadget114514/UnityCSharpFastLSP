@@ -175,6 +175,10 @@ internal sealed class McpTestSession : IAsyncDisposable
     public static McpTestSession Proxy(string root, string? upstreamPath, TimeSpan? timeout = null) =>
         new(new McpServerOptions(root, Proxy: true, UpstreamPath: upstreamPath, Settings: null, Timeout: timeout ?? DefaultTimeout));
 
+    public static McpTestSession Grouped(string root, TimeSpan? timeout = null) =>
+        new(new McpServerOptions(root, Proxy: false, UpstreamPath: null, Settings: null, Timeout: timeout ?? DefaultTimeout,
+            ToolMode: McpToolMode.Grouped));
+
     /// <summary>JSON-RPC リクエストを送り、応答メッセージ全体（jsonrpc/id/result/error）を返す。</summary>
     public async Task<JsonNode> RequestAsync(string method, JsonNode? parameters = null, TimeSpan? timeout = null)
     {

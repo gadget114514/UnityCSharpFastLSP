@@ -33,7 +33,8 @@ UnityCSharpFastLSP を **MCP (Model Context Protocol) サーバー** として�
 | `--workspace <path>` | カレントディレクトリから上方探索 | ワークスペースのルート＋upstream の作業ディレクトリ（OmniSharp には `-s` としても渡る）。省略時はカレントディレクトリから上に辿り、`Assets/` か `ProjectSettings/` を持つ最も近い祖先。どちらも無ければカレントディレクトリ。 |
 | `--settings <json>` | なし | 起動時に `workspace/didChangeConfiguration` で送る設定。`@<file>` でファイルから読む。**プロキシモードでのみ効果がある**（§6 参照）。 |
 | `--timeout <sec>` | `120` | 1 リクエストあたりのタイムアウト（秒、正の整数）。 |
-| `--print-config --mcp [--proxy] [--workspace <path>] [--upstream <path>]` | — | MCP クライアント用の `mcpServers` 設定スニペットを出力して終了する。 |
+| `--mcp-tool-mode <m>` | `full` | ツールの公開形。`full` は全 40 ツール（互換モード）、`grouped` は後述の 3 ツール。初期化時のトークン消費を抑えたい場合は `grouped`。 |
+| `--print-config --mcp [--proxy] [--workspace <path>] [--upstream <path>] [--mcp-tool-mode <m>]` | — | MCP クライアント用の `mcpServers` 設定スニペットを出力して終了する。`grouped` 指定時は args に `--mcp-tool-mode grouped` を含める。 |
 
 upstream の探索順（`--proxy` 時）: 各プロバイダーについて `--upstream` → 種別ごとの環境変数（`UNITY_CSHARP_LSP_PATH` / `CSHARP_LS_PATH` / `OMNISHARP_PATH`）→ PATH 上の `UnityCSharpLSP.Server.exe` / `csharp-ls` / `omnisharp` など → 標準インストール先（`%LOCALAPPDATA%\Programs\...`、`~/.dotnet/tools` など）。`auto` ではプロバイダーを順に試し、どれも起動できなければそのリクエストに upstream 起動失敗の理由（`--upstream` / `--upstream-kind` か環境変数を設定する旨）を返します。起動引数はプロバイダーごとに異なります（UnityCSharpLSP: `--stdio`、csharp-ls: なし、OmniSharp: `-lsp [-s <workspace>]`）。
 
@@ -100,7 +101,7 @@ claude mcp add unity-csharp-fast-lsp -- <path/to/UnityCSharpFastLSP.Server.exe> 
 }
 ```
 
-プロキシにする場合は `command` に `"--proxy"` を追加してください。
+プロキシにする場合は `command` に `"--proxy"` を追加してください。初期化トークンを減らしたい場合は `"--mcp-tool-mode", "grouped"` も追加します（§4.6）。
 
 ---
 
@@ -197,6 +198,33 @@ claude mcp add unity-csharp-fast-lsp -- <path/to/UnityCSharpFastLSP.Server.exe> 
 ### 4.5 編集の適用
 
 `textDocument_rename` などの編集系ツールは **`WorkspaceEdit` を返すだけで、ファイルは書き換えません**。エージェントが自分のファイル編集ツールで適用してください。一括編集を行った後は `lsp_reset` を呼んで、UnityCSharpLSP のワークスペース状態を更新してください。
+
+### 4.6 グループモード（トークン節約）
+
+`--mcp --mcp-tool-mode grouped` を付けると、`tools/list` は次の **3 ツールだけ**を返します（既定の `full` は従来どおり全 40 ツール）。40 件分の説明・スキーマが初期化時のコンテキストを圧迫する問題への対策です。
+
+| ツール | 担当するメソッド | `readOnlyHint` |
+| :--- | :--- | :---: |
+| `lsp_read` | §4.1 の読み取り系 26 種 + `lsp_diagnostics_cached` + `unity_guid_definition` / `unity_guid_references` | true |
+| `lsp_edit` | §4.2 の編集提案系 8 種 | false |
+| `lsp_command` | `workspace_executeCommand` / `workspace_didChangeConfiguration` / `lsp_reset` | false |
+
+呼び出しは共通で `{ "method": <MCP ツール名>, "params": <そのメソッドの params オブジェクト> }` です。`method` の取り得る値は各ツールの `inputSchema.properties.method.enum` に載っており、40 メソッドが重複なく 3 グループに分かれます。`params` は省略可（省略時は `{}`）。別グループの `method` を渡すと `-32602` の JSON-RPC エラーになります。
+
+```jsonc
+// 定義ジャンプ（lsp_read）
+{ "method": "textDocument_definition", "params": {
+    "textDocument": { "uri": "Assets/Scripts/Enemy.cs" },
+    "position": { "line": 4, "character": 27 } } }
+
+// どのプレハブ/シーンがスクリプトを使っているか（lsp_read）
+{ "method": "unity_guid_references", "params": { "asset": "Assets/Scripts/Player.cs" } }
+
+// ワークスペース再読込（lsp_command）
+{ "method": "lsp_reset" }
+```
+
+内部では従来のツール表へ委譲しているため、LSP への変換・ドキュメント同期・URI 正規化・結果形式・プロキシの挙動は `full` と同じです。`initialize` の `instructions` もグループモード用の短い文に切り替わります。
 
 ---
 

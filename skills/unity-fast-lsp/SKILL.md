@@ -1,6 +1,6 @@
 ---
 name: unity-fast-lsp
-description: Guide for LLMs and AI agents (OpenCode, Claude Code, Cursor, Antigravity) on discovering, configuring, and leveraging UnityCSharpFastLSP for ultra-fast C# intelligence in Unity projects. Covers both the LSP server mode and the MCP server mode (--mcp, MCP tool calls such as textDocument_definition, workspace_symbol, lsp_reset), including the --proxy fallback to UnityCSharpLSP for rename, codeAction, call/type hierarchy and unitycsharp.* commands. Use this skill when configuring a lightweight C# language server or MCP server, registering it with Claude Code or OpenCode, querying symbol definitions or references, extracting document outlines, calling MCP tools, or integrating with Unity project codebases. Also use it when asked which prefabs, scenes or assets use a script or asset, whether an asset is still used, or what a `guid:` in Unity YAML points to (MCP tools unity_guid_references / unity_guid_definition), and before renaming, moving or deleting a MonoBehaviour, ScriptableObject or asset.
+description: Guide for LLMs and AI agents (OpenCode, Claude Code, Cursor, Antigravity) on discovering, configuring, and leveraging UnityCSharpFastLSP for ultra-fast C# intelligence in Unity projects. Covers both the LSP server mode and the MCP server mode (--mcp, MCP tool calls such as textDocument_definition, workspace_symbol, lsp_reset, and the token-saving --mcp-tool-mode grouped entry points lsp_read/lsp_edit/lsp_command), including the --proxy fallback to UnityCSharpLSP for rename, codeAction, call/type hierarchy and unitycsharp.* commands. Use this skill when configuring a lightweight C# language server or MCP server, registering it with Claude Code or OpenCode, querying symbol definitions or references, extracting document outlines, calling MCP tools, or integrating with Unity project codebases. Also use it when asked which prefabs, scenes or assets use a script or asset, whether an asset is still used, or what a `guid:` in Unity YAML points to (MCP tools unity_guid_references / unity_guid_definition), and before renaming, moving or deleting a MonoBehaviour, ScriptableObject or asset.
 ---
 
 # UnityCSharpFastLSP — LLM & AI Agent Usage Guide
@@ -167,5 +167,9 @@ Use `unity_guid_references` rather than reading the `.meta` and grepping for the
 - `textDocument_references` ignores `includePatterns` and `excludePatterns` (FastLSP does not interpret them).
 - `workspace_didChangeConfiguration` and `--settings` have no effect in standalone mode. Use `--proxy`.
 - `lsp_reset` in standalone mode closes documents but does not reload the workspace.
+
+### 5.7 Grouped tool mode (fewer initialization tokens)
+
+Pass `--mcp-tool-mode grouped` to expose only 3 tools instead of 40: `lsp_read`, `lsp_edit`, `lsp_command`. Each takes `{"method": <tool name from section 5.3>, "params": <that tool's arguments>}`; the allowed `method` values are listed in the tool's `inputSchema.properties.method.enum`. Example: `lsp_read` with `{"method":"textDocument_definition","params":{"textDocument":{"uri":"Assets/Scripts/Player.cs"},"position":{"line":10,"character":8}}}`. Grouping changes only the entry points; routing and results are identical to full mode.
 
 Full reference: `doc/mcp.md` in the repository.

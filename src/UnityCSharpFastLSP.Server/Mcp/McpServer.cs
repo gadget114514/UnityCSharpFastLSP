@@ -8,6 +8,16 @@ using UnityCSharpFastLSP.Workspace;
 
 namespace UnityCSharpFastLSP.Server.Mcp;
 
+/// <summary>MCP ツールの公開形。full は 40 ツール、grouped は 3 ツール（トークン節約）。</summary>
+public enum McpToolMode
+{
+    /// <summary>仕様どおり 1 LSP メソッド = 1 ツール（既定）。</summary>
+    Full,
+
+    /// <summary>読み取り / 編集 / コマンドの 3 ツールにまとめる。</summary>
+    Grouped,
+}
+
 /// <summary>MCP サーバーの起動オプション。</summary>
 public sealed record McpServerOptions(
     string WorkspaceRoot,        // 正規化済み絶対パス
@@ -16,7 +26,8 @@ public sealed record McpServerOptions(
     JsonNode? Settings,          // --settings の JSON（null 可）
     TimeSpan Timeout,            // 既定 120 秒
     UpstreamKind UpstreamKind = UpstreamKind.Auto,
-    string? UpstreamWorkspace = null); // upstream の作業ディレクトリ（既定: MCP の workspace root）
+    string? UpstreamWorkspace = null, // upstream の作業ディレクトリ（既定: MCP の workspace root）
+    McpToolMode ToolMode = McpToolMode.Full);
 
 /// <summary>
 /// MCP クライアント（Claude Code 等）と <see cref="LspLoopbackClient"/> の間に立つ stdio サーバー。
@@ -27,10 +38,16 @@ public sealed record McpServerOptions(
 public sealed class McpServer : IDisposable
 {
     private const string ServerName = "unity-csharp-fast-lsp";
-    private const string ServerVersion = "0.3.1";
+    private const string ServerVersion = "0.3.3";
     private const string DefaultProtocolVersion = "2025-06-18";
     private const string StandaloneHint =
         " (not supported by UnityCSharpFastLSP standalone; run with --mcp --proxy to fall back to an upstream LSP server)";
+
+    private const string GroupedInstructions =
+        "Call lsp_read, lsp_edit or lsp_command with {method, params}. The method enum on each tool lists what it accepts; " +
+        "params is that method's LSP params object. Positions are 0-based (line, UTF-16 character). " +
+        "textDocument.uri accepts a file:/// URI, an absolute path, or a workspace-relative path. " +
+        "Edit tools return edits only; apply them yourself, then call lsp_command with method lsp_reset.";
 
     private static readonly string[] SupportedProtocolVersions = ["2024-11-05", "2025-03-26", "2025-06-18"];
     private static readonly TimeSpan ShutdownTimeout = TimeSpan.FromSeconds(5);
@@ -265,7 +282,10 @@ public sealed class McpServer : IDisposable
 
             case "tools/list":
                 var tools = new JsonArray();
-                foreach (McpTool tool in McpToolTable.All)
+                IReadOnlyList<McpTool> listed = _options.ToolMode == McpToolMode.Grouped
+                    ? McpToolTable.GroupedAll
+                    : McpToolTable.All;
+                foreach (McpTool tool in listed)
                 {
                     tools.Add(McpToolTable.ToListEntry(tool));
                 }
@@ -301,17 +321,18 @@ public sealed class McpServer : IDisposable
                 ["name"] = ServerName,
                 ["version"] = ServerVersion,
             },
-            ["instructions"] =
-                "UnityCSharpLSP tools: each tool maps 1:1 to an LSP method (name uses '_' for '/'). " +
-                "Arguments are the LSP params object; results are the LSP result JSON. " +
-                "Positions are 0-based (line, UTF-16 character). " +
-                "textDocument.uri may be a file:/// URI, an absolute path, or a workspace-relative path. " +
-                "Standalone mode answers only the fast LSP methods; run with --mcp --proxy (optionally --upstream-kind) " +
-                "to fall back to an upstream LSP server " +
-                "for rename, codeAction and other heavy methods. " +
-                "To find which scenes, prefabs or assets use a script or asset (e.g. before renaming or deleting a MonoBehaviour), " +
-                "call unity_guid_references with {\"asset\":\"Assets/Scripts/Player.cs\"} instead of grepping .meta GUIDs; " +
-                "to find what a 'guid: ...' in YAML points to, call unity_guid_definition.",
+            ["instructions"] = _options.ToolMode == McpToolMode.Grouped
+                ? GroupedInstructions
+                : "UnityCSharpLSP tools: each tool maps 1:1 to an LSP method (name uses '_' for '/'). " +
+                  "Arguments are the LSP params object; results are the LSP result JSON. " +
+                  "Positions are 0-based (line, UTF-16 character). " +
+                  "textDocument.uri may be a file:/// URI, an absolute path, or a workspace-relative path. " +
+                  "Standalone mode answers only the fast LSP methods; run with --mcp --proxy (optionally --upstream-kind) " +
+                  "to fall back to an upstream LSP server " +
+                  "for rename, codeAction and other heavy methods. " +
+                  "To find which scenes, prefabs or assets use a script or asset (e.g. before renaming or deleting a MonoBehaviour), " +
+                  "call unity_guid_references with {\"asset\":\"Assets/Scripts/Player.cs\"} instead of grepping .meta GUIDs; " +
+                  "to find what a 'guid: ...' in YAML points to, call unity_guid_definition.",
         };
     }
 
@@ -329,6 +350,48 @@ public sealed class McpServer : IDisposable
         }
     }
 
+    /// <summary>グループツールの呼び出しを実際のツールと params に分解する。エラーなら false。</summary>
+    private static bool TryResolveGrouped(McpTool tool, JsonObject arguments,
+        out McpTool resolved, out JsonObject resolvedArguments, out string error)
+    {
+        resolved = tool;
+        resolvedArguments = arguments;
+        error = "";
+        if (tool.Kind != McpToolKind.Grouped) return true;
+
+        string? method = GetString(arguments["method"]);
+        if (method == null)
+        {
+            error = "Invalid params: 'method' is required.";
+            return false;
+        }
+
+        McpTool? inner = McpToolTable.Find(method);
+        if (inner == null || inner.Kind == McpToolKind.Grouped || McpToolTable.GroupOf(inner) != McpToolTable.GroupOf(tool))
+        {
+            error = $"Invalid method '{method}' for {tool.Name}.";
+            return false;
+        }
+
+        JsonNode? p = arguments["params"];
+        if (p == null)
+        {
+            resolvedArguments = new JsonObject();
+        }
+        else if (p is JsonObject pObject)
+        {
+            resolvedArguments = (JsonObject)pObject.DeepClone();
+        }
+        else
+        {
+            error = "Invalid params: 'params' must be an object.";
+            return false;
+        }
+
+        resolved = inner;
+        return true;
+    }
+
     /// <summary>tools/call は並行処理する（読み取りループを塞がない）。</summary>
     private void StartToolCall(JsonNode? id, JsonNode? parameters, CancellationToken ct)
     {
@@ -340,7 +403,7 @@ public sealed class McpServer : IDisposable
         }
 
         McpTool? tool = McpToolTable.Find(name);
-        if (tool == null)
+        if (tool == null || (tool.Kind == McpToolKind.Grouped && _options.ToolMode != McpToolMode.Grouped))
         {
             WriteError(id, JsonRpcErrorCode.InvalidParams, $"Unknown tool: {name}");
             return;
@@ -361,6 +424,14 @@ public sealed class McpServer : IDisposable
             WriteError(id, JsonRpcErrorCode.InvalidParams, "Invalid params: 'arguments' must be an object.");
             return;
         }
+
+        if (!TryResolveGrouped(tool, arguments, out McpTool resolvedTool, out JsonObject resolvedArguments, out string resolveError))
+        {
+            WriteError(id, JsonRpcErrorCode.InvalidParams, resolveError);
+            return;
+        }
+        tool = resolvedTool;
+        arguments = resolvedArguments;
 
         string callKey = id?.ToJsonString() ?? "";
         CancellationTokenSource callCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
