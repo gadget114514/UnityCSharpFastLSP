@@ -200,6 +200,24 @@ Which tools run where (details and known limitations in [doc/mcp.md](doc/mcp.md)
 
 ---
 
+## Compatible UnityCSharpLSP Versions
+
+FastLSP runs standalone (`--stdio` / `--mcp`) with **no upstream required**, so no UnityCSharpLSP installation is needed for the fast methods. In proxy mode (`--proxy` / `--mcp --proxy`) UnityCSharpLSP can be combined as the upstream LSP server; which features are available depends on its version:
+
+| UnityCSharpLSP | Combination with FastLSP v0.3.3+ | Notes |
+| :--- | :--- | :--- |
+| **v0.5.1 (recommended)** | **Full** | LSP fallbacks (rename, codeAction, hierarchy, compiler diagnostics), `unitycsharp.*` asset/GUID commands, MCP tool-name/argument/result parity, and `unitylsp/guidDefinition` / `unitylsp/guidReferences` advertised via `capabilities.experimental.unitylsp`. The proxy hands the GUID methods to upstream. |
+| v0.5.0 | Partial | MCP mode and all standard LSP fallbacks work. No `unitylsp/*` methods or capability advertisement, so FastLSP keeps answering `unity_guid_definition` / `unity_guid_references` itself. |
+| v0.4.0 – v0.4.5 | Partial (LSP upstream only) | Standard LSP fallbacks and `unitycsharp.*` asset/GUID commands (prefab/scene/YAML, `findSymbolUsagesInAssets`, `findGuidReferences`, ...) work. No MCP mode and no `unitylsp/*` methods. |
+| v0.3.0 – v0.3.1 | Partial (LSP upstream only) | Standard LSP fallbacks work. No asset daemon, no `unitycsharp.*` asset/GUID commands, no MCP mode. |
+| ≤ v0.2.x | Not verified | Basic symbol navigation only; not recommended as an upstream. |
+
+Notes:
+- The `unitylsp/*` GUID hand-off requires the upstream to advertise those methods (**v0.5.1+**); see [doc/proxy-feature.md](doc/proxy-feature.md). Older upstreams silently fall back to FastLSP's own GUID index.
+- `--upstream-kind csharp-ls` / `omnisharp` are also supported for standard LSP fallbacks, but `unitycsharp.*` commands and `unitylsp/*` routing are UnityCSharpLSP-specific.
+
+---
+
 ## Command-Line Options
 
 ```text
