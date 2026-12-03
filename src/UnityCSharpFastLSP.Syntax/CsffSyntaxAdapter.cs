@@ -226,7 +226,11 @@ public static class CsffSyntaxAdapter
         bool delimiterFound = false;
         int selected = -1;
 
-        for (int t = node.TokenStart; t < end; t++)
+        // 宣言ノードの範囲には先頭の属性リスト（[Serializable] など）も含まれるので、
+        // 属性名を宣言名として拾わないよう読み飛ばしてから名前を探す。
+        int first = SkipLeadingAttributeLists(snapshot, node.TokenStart, end);
+
+        for (int t = first; t < end; t++)
         {
             int kind = snapshot.Tokens[t].Kind;
 
@@ -270,6 +274,45 @@ public static class CsffSyntaxAdapter
         int available = snapshot.Source.Length - start;
         int take = Math.Min(token.Length, available);
         return take > 0 ? snapshot.Source.Substring(start, take) : string.Empty;
+    }
+
+    /// <summary>
+    /// <paramref name="start"/> から始まる属性リスト <c>[ ... ]</c>（複数・入れ子の角括弧を含む）を飛ばし、
+    /// 最初の非属性トークンの位置を返す。属性が無ければ <paramref name="start"/> をそのまま返す。
+    /// 閉じ括弧が見つからない（不完全な入力）場合も <paramref name="start"/> に戻して従来どおり走査させる。
+    /// </summary>
+    private static int SkipLeadingAttributeLists(DocumentSnapshot snapshot, int start, int end)
+    {
+        int t = start;
+
+        while (t < end && snapshot.Tokens[t].Kind == (int)CsffTokenKind.OpenBracketToken)
+        {
+            int depth = 0;
+            bool closed = false;
+
+            for (; t < end; t++)
+            {
+                int kind = snapshot.Tokens[t].Kind;
+
+                if (kind == (int)CsffTokenKind.OpenBracketToken)
+                {
+                    depth++;
+                }
+                else if (kind == (int)CsffTokenKind.CloseBracketToken && --depth == 0)
+                {
+                    t++;
+                    closed = true;
+                    break;
+                }
+            }
+
+            if (!closed)
+            {
+                return start;
+            }
+        }
+
+        return t;
     }
 
     private static bool IsNameDelimiter(int kind, bool methodLike, bool memberLike)

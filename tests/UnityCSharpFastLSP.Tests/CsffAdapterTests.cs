@@ -78,4 +78,69 @@ public class CsffAdapterTests
         Assert.NotEmpty(snapshot.Nodes);
         Assert.NotEmpty(snapshot.Tokens);
     }
+
+    private const string AttributedScript = """
+        using System;
+        using UnityEngine;
+
+        namespace Game
+        {
+            [Serializable]
+
+            public class AnchorPoint
+            {
+                [FormerlySerializedAs("name")]
+                public string name = "a";
+            }
+
+            [AddComponentMenu("UI/Scroll", 37)] [SelectionBase]
+            [RequireComponent(typeof(RectTransform)), DisallowMultipleComponent]
+            public class Scroller : MonoBehaviour
+            {
+                [ContextMenu("Play All")]
+                public void PlayAll() { }
+
+                [Obsolete("x")] public int Speed { get; set; }
+            }
+
+            [Serializable] public struct Pose { public float x; }
+
+            [Flags] public enum Mask { None = 0, [InspectorName("A!")] A = 1 }
+
+            [Attr(new[] { 1, 2 })] public interface IThing { }
+        }
+        """;
+
+    [Theory]
+    [InlineData("ClassDeclaration", "AnchorPoint")]
+    [InlineData("ClassDeclaration", "Scroller")]
+    [InlineData("StructDeclaration", "Pose")]
+    [InlineData("EnumDeclaration", "Mask")]
+    [InlineData("InterfaceDeclaration", "IThing")]
+    [InlineData("MethodDeclaration", "PlayAll")]
+    [InlineData("PropertyDeclaration", "Speed")]
+    [InlineData("FieldDeclaration", "name")]
+    [InlineData("EnumMemberDeclaration", "A")]
+    public void AttributesAreNotTakenAsDeclarationNames(string kind, string name)
+    {
+        var snapshot = CsffSyntaxAdapter.Parse(AttributedScript);
+        var declarations = CsffSyntaxAdapter.GetDeclarations(snapshot);
+
+        Assert.Contains(declarations, d => d.Kind == kind && d.Name == name);
+    }
+
+    [Fact]
+    public void AttributeNamesDoNotAppearAsTypeNames()
+    {
+        var snapshot = CsffSyntaxAdapter.Parse(AttributedScript);
+        var typeNames = CsffSyntaxAdapter.GetDeclarations(snapshot)
+            .Where(d => d.Kind is "ClassDeclaration" or "StructDeclaration" or "EnumDeclaration" or "InterfaceDeclaration")
+            .Select(d => d.Name)
+            .ToList();
+
+        Assert.DoesNotContain("Serializable", typeNames);
+        Assert.DoesNotContain("AddComponentMenu", typeNames);
+        Assert.DoesNotContain("Flags", typeNames);
+        Assert.DoesNotContain("Attr", typeNames);
+    }
 }
